@@ -34,7 +34,9 @@ jobs:
           key: pio-${{ hashFiles('platformio.ini') }}
 
       - name: Install PlatformIO
-        run: pip install --upgrade platformio
+        # 6.1.19 matches the SCons version the pioarduino platform expects
+        # (6.2.0 fails with "No module named SCons.Tool.FortranCommon")
+        run: pip install "platformio==6.1.19"
 
       - name: Set the version from the release tag
         if: github.event_name == 'release'
