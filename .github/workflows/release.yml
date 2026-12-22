@@ -1,0 +1,62 @@
+# Builds the firmware and publishes it as a GitHub release.
+#
+# To release a new version: on GitHub go to Releases > Draft a new release,
+# create a tag such as v1.0.1 (always higher than the last one), and publish.
+# This workflow then builds the firmware with that version number and attaches
+# firmware.bin to the release. Devices pick it up the next time they power on
+# with WiFi (never in the middle of a game).
+name: Build release firmware
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio
+          key: pio-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Set the version from the release tag
+        if: github.event_name == 'release'
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          echo "Building version $VER"
+          printf '#pragma once\n#define FIRMWARE_VERSION "%s"\n' "$VER" > src/version.h
+
+      - name: Build
+        run: pio run -e spygame
+
+      - name: Attach firmware.bin to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp .pio/build/spygame/firmware.bin firmware.bin
+          gh release upload "$GITHUB_REF_NAME" firmware.bin --clobber
+
+      - name: Keep the build (manual runs)
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: .pio/build/spygame/firmware.bin
