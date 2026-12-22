@@ -58,7 +58,11 @@ static void ota_task(void *) {
   HTTPClient http;
   http.setUserAgent("SpyGame-ESP32");
   http.setTimeout(15000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setReuse(false);
+  // Redirects are followed by hand below: HTTPClient keeps the old connection
+  // when a redirect goes to another server, so the download would be asked
+  // of github.com instead of GitHub's file server.
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
 
   // 1. What's the latest release?
   String url = String("https://api.github.com/repos/") + UPDATE_REPO + "/releases/latest";
@@ -113,21 +117,35 @@ static void ota_task(void *) {
     // 2. Download it straight into the spare app slot
     state = OTA_DOWNLOADING;
     progress = 0;
-    if (!http.begin(*client, bin)) {
-      fail("Couldn't start the download");
-      goto done;
+    String at = bin;
+    int total = 0;
+    for (int hop = 0; hop < 5; hop++) {  // github.com -> GitHub's file server
+      client->stop();
+      if (!http.begin(*client, at)) {
+        fail("Couldn't start the download");
+        goto done;
+      }
+      code = http.GET();
+      Serial.printf("[ota] GET %.60s... -> %d\n", at.c_str(), code);
+      if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+        at = http.getLocation();
+        http.end();
+        if (!at.length()) break;
+        continue;
+      }
+      break;
     }
-    code = http.GET();
-    int total = http.getSize();
+    total = http.getSize();
     if (code != 200 || total <= 0) {
       http.end();
       char b[48];
-      snprintf(b, sizeof(b), "Download failed (%d)", code);
+      snprintf(b, sizeof(b), "Download failed (%d, size %d)", code, total);
       fail(b);
       goto done;
     }
     if (!Update.begin(total)) {
       http.end();
+      Serial.printf("[ota] Update.begin: %s\n", Update.errorString());
       fail("Not enough room for the update");
       goto done;
     }
@@ -144,15 +162,21 @@ static void ota_task(void *) {
       }
       int n = s->readBytes(buf, avail > (int)sizeof(buf) ? sizeof(buf) : avail);
       if (n <= 0) continue;
-      if (Update.write(buf, n) != (size_t)n) break;
+      if (Update.write(buf, n) != (size_t)n) {
+        Serial.printf("[ota] flash write failed: %s\n", Update.errorString());
+        break;
+      }
       got += n;
       lastData = millis();
       progress = (int)((int64_t)got * 100 / total);
+      vTaskDelay(1);  // let the rest of the system breathe
     }
     http.end();
     if (got != total || !Update.end(true)) {
+      char b[64];
+      snprintf(b, sizeof(b), "Stopped at %d%% (%s)", progress, got != total ? "download" : Update.errorString());
       Update.abort();
-      fail("Download didn't finish - kept the current version");
+      fail(b);
       goto done;
     }
     snprintf(msg, sizeof(msg), "Installed %s", newVer);

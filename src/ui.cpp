@@ -1523,6 +1523,7 @@ static void admin_timer_cb(lv_timer_t *) {
   static const char *src[] = {"not set", "estimated (no internet)", "set by hand", "internet time"};
   if (net_connected()) snprintf(web, sizeof(web), "http://%s.local  (%s)", HOSTNAME, net_ip().c_str());
   else snprintf(web, sizeof(web), "WiFi offline - no web scoreboard");
+  if (ota_state() == OTA_FAILED) snprintf(web, sizeof(web), "Update: %.50s", ota_message());
   if (nfc_ok()) snprintf(nf, sizeof(nf), "OK (%s)", nfc_pins());
   else snprintf(nf, sizeof(nf), "NOT FOUND");
   snprintf(buf, sizeof(buf), "%s  \xC2\xB7  v%s\nEnds %s\nClock: %s  \xC2\xB7  NFC: %s\n%s", t, FIRMWARE_VERSION, end,
@@ -1735,10 +1736,24 @@ static bool is_player_screen() {
 }
 
 // ===================================================== SELF-UPDATE ========
+static lv_obj_t *updTitle, *updMsg;
 static void update_timer_cb(lv_timer_t *tm) {
   lv_obj_t *bar = (lv_obj_t *)lv_timer_get_user_data(tm);
   OtaState st = ota_state();
-  if (st == OTA_FAILED) {  // kept the old version: carry on as normal
+  if (st == OTA_FAILED) {  // kept the old version: say why for a few seconds, then carry on
+    static int shown = 0;
+    lv_obj_t *pl = lv_obj_get_child(bar, 0);
+    if (strcmp(lv_label_get_text(pl), "FAILED") != 0) {
+      lv_label_set_text(pl, "FAILED");
+      lv_obj_set_style_bg_color(bar, hex(C_RED), LV_PART_INDICATOR);
+      lv_label_set_text(updTitle, "UPDATE FAILED");
+      char b[120];
+      snprintf(b, sizeof(b), "%s. Still running v%s.", ota_message(), FIRMWARE_VERSION);
+      lv_label_set_text(updMsg, b);
+      shown = 0;
+      return;
+    }
+    if (++shown < 40) return;  // 10 seconds
     if (G.phase == PHASE_SETUP) show_wifi();
     else show_idle();
     return;
@@ -1752,10 +1767,10 @@ static void update_timer_cb(lv_timer_t *tm) {
 static void show_update() {
   lv_obj_t *s = new_screen();
   tag_label(s, "SYSTEM UPDATE");
-  center_label(s, "UPDATING", &font_title_46, C_TEXT, 120);
+  updTitle = center_label(s, "UPDATING", &font_title_46, C_TEXT, 120);
   char b[96];
   snprintf(b, sizeof(b), "Installing %s. Don't unplug Mission Control.", ota_new_version());
-  center_label(s, b, &font_body_18, C_DIM, 190, 400);
+  updMsg = center_label(s, b, &font_body_18, C_DIM, 190, 400);
   lv_obj_t *bar = lv_bar_create(s);
   lv_obj_set_size(bar, 400, 26);
   lv_obj_set_pos(bar, 40, 270);
