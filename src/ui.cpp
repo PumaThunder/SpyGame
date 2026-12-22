@@ -949,6 +949,9 @@ static void show_idle() {
   lv_obj_t *title = center_label(s, "MISSION\nCONTROL", &font_title_46, C_TEXT, SIMULATE_NFC ? 268 : 260);
   lv_obj_set_style_text_line_space(title, SIMULATE_NFC ? -8 : 0, 0);
   idleSub = center_label(s, "Awaiting agent identification", &font_body_18, C_DIM, SIMULATE_NFC ? 374 : 370);
+  // Firmware version, bottom-right (handy for checking an update went through)
+  lv_obj_t *ver = make_label(s, "v" FIRMWARE_VERSION, &font_mono_16, C_BTN_BORDER);
+  lv_obj_align(ver, LV_ALIGN_BOTTOM_RIGHT, -8, -2);
 
   idleBox = lv_obj_create(s);
   lv_obj_remove_style_all(idleBox);
