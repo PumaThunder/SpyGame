@@ -41,7 +41,7 @@ jobs:
       - name: Set the version from the release tag
         if: github.event_name == 'release'
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          VER="${GITHUB_REF_NAME#[vV]}"
           echo "Building version $VER"
           printf '#pragma once\n#define FIRMWARE_VERSION "%s"\n' "$VER" > src/version.h
 
