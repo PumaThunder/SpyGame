@@ -1410,7 +1410,12 @@ static void show_gameover() {
   center_label(s, win, &font_title_28, tied > 1 ? C_CYAN : team_color(order[0]), 152);
   int rowH = G.numTeams > 4 ? 37 : 52;
   build_score_rows(s, 196, rowH);
-  make_btn(s, "NEW GAME", false, 22, 418, 436, 50, [](lv_event_t *) { show_new_game_menu(); }, nullptr,
+  // Ended too soon? Carry on with the same teams and scores and a new end time.
+  lv_obj_t *rb = make_btn(s, "RESUME GAME", false, 22, 418, 213, 50, [](lv_event_t *) { show_deadline(5 /* DL_RESUME */); },
+                          nullptr, &font_title_20);
+  lv_obj_set_style_border_color(rb, hex(C_GREEN), 0);
+  lv_obj_set_style_border_width(rb, 2, 0);
+  make_btn(s, "NEW GAME", false, 245, 418, 213, 50, [](lv_event_t *) { show_new_game_menu(); }, nullptr,
            &font_title_20);
   load_screen(s, S_GAMEOVER);
   scrTimer = lv_timer_create([](lv_timer_t *) { update_header(); }, 1000, nullptr);
@@ -1716,7 +1721,7 @@ static void show_admin() {
 // One screen, five uses: pick the deadline during setup, for a new game, to
 // change it from the game master console, when it expired before START, and
 // to set the clock by hand when there's no internet time.
-enum { DL_SETUP = 0, DL_NEWGAME = 1, DL_ADMIN = 2, DL_CLOCK = 3, DL_START = 4 };
+enum { DL_SETUP = 0, DL_NEWGAME = 1, DL_ADMIN = 2, DL_CLOCK = 3, DL_START = 4, DL_RESUME = 5 };
 static int dlMode = DL_SETUP, dlAfterClock = DL_SETUP;
 static uint32_t dlValue = 0;
 static lv_obj_t *dlDate, *dlTime, *dlSub;
@@ -1787,7 +1792,12 @@ static void dl_back() {
     case DL_SETUP: show_settings(); break;
     case DL_NEWGAME: show_new_game_menu(); break;
     case DL_START: show_teams(); break;
-    case DL_CLOCK: if (dlAfterClock == DL_ADMIN || dlAfterClock == DL_NEWGAME) show_admin(); else show_settings(); break;
+    case DL_CLOCK:
+      if (dlAfterClock == DL_RESUME) show_gameover();
+      else if (dlAfterClock == DL_ADMIN || dlAfterClock == DL_NEWGAME) show_admin();
+      else show_settings();
+      break;
+    case DL_RESUME: show_gameover(); break;
     default: show_admin(); break;
   }
 }
@@ -1815,6 +1825,10 @@ static void dl_next() {
       game_start();
       show_idle();
       break;
+    case DL_RESUME:  // carry on the same game: agents, teams, scores and log are kept
+      game_set_end(dlValue);
+      show_idle();
+      break;
     default:  // DL_ADMIN
       game_set_end(dlValue);
       show_admin();
@@ -1831,11 +1845,12 @@ static void show_deadline(int mode) {
   uint32_t now = clock_now();
   uint32_t step = END_TIME_STEP_MIN * 60;
   if (mode == DL_CLOCK) dlValue = now ? now : build_time_epoch();
+  else if (mode == DL_RESUME && G.endEpoch <= now + step) dlValue = round_up(now + 3600, step);  // an hour more
   else if (G.endEpoch > now + step) dlValue = G.endEpoch;
   else dlValue = round_up(now + DEFAULT_GAME_HOURS * 3600, step);
 
   lv_obj_t *s = new_screen();
-  tag_label(s, mode == DL_CLOCK ? "SET THE CURRENT TIME" : "MISSION DEADLINE");
+  tag_label(s, mode == DL_CLOCK ? "SET THE CURRENT TIME" : mode == DL_RESUME ? "RESUME: NEW DEADLINE" : "MISSION DEADLINE");
   dlDate = center_label(s, "", &font_title_28, C_TEXT, 100);
   dlTime = center_label(s, "", &font_title_46, C_CYAN, 134);
   dlSub = center_label(s, "", &font_body_18, C_DIM, 194);
@@ -1856,7 +1871,7 @@ static void show_deadline(int mode) {
     }
   }
   make_btn(s, "BACK", false, 22, 404, 140, 60, [](lv_event_t *) { dl_back(); });
-  const char *ok = mode == DL_CLOCK ? "SET CLOCK" : mode == DL_ADMIN ? "SAVE" : mode == DL_START ? "START GAME" : "NEXT";
+  const char *ok = mode == DL_CLOCK ? "SET CLOCK" : mode == DL_ADMIN ? "SAVE" : mode == DL_START ? "START GAME" : mode == DL_RESUME ? "RESUME GAME" : "NEXT";
   make_btn(s, ok, true, 172, 404, 286, 60, [](lv_event_t *) { dl_next(); });
   dl_refresh();
   load_screen(s, S_CONFIRM);
