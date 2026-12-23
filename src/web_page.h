@@ -114,7 +114,7 @@ h2{font-size:13px;letter-spacing:3px;margin-bottom:10px}
 <div class="cover" id="over"><small>OPERATION COMPLETE</small><h1>MISSION OVER</h1><img class="wb" id="winb" alt=""><div class="win" id="win"></div><div class="sub" id="wsc"></div>
 <div class="final" id="final"></div><div class="awards" id="awards"></div><a class="nextbtn" href="/setup">SET UP NEXT GAME &rarr;</a><div class="hint">TAP ANYWHERE ELSE TO SEE THE MISSION LOG</div></div>
 <script>
-var lastN=-1,prevScore={},hideOver=false,confettiDone=false,toastT=0;
+var lastRev=null,lastN=-1,prevScore={},hideOver=false,confettiDone=false,toastT=0;
 function $(i){return document.getElementById(i)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function p2(n){return(n<10?'0':'')+n}
@@ -131,6 +131,8 @@ function evHtml(d,e){var k,ic,hd,ft;var tn=esc(teamName(d,e.team)),tc=teamCol(d,
   ft=(e.other?'CONFIRMED BY '+esc(e.other).toUpperCase()+' &middot; ':'')+'+'+e.pts+' TO '+tn}
  else if(e.type==2){k='#ff6e6e';ic='&#10005;';var sc=teamCol(d,e.spot),sn=esc(teamName(d,e.spot));
   hd='<b style="color:'+tc+'">'+esc(e.agent)+'</b> was spotted by <b style="color:'+sc+'">TEAM '+sn+'</b>';ft='MISSION FAILED &middot; +'+e.pts+' TO '+sn}
+ else if(e.type==5){k='#56c8f5';ic='&#9733;';var neg=e.pts<0;
+  return '<div class="ev" style="--k:'+k+'"><div class="ic">'+ic+'</div><div class="bd"><div class="hd">Game master '+(neg?'docked':'awarded')+' points: <b style="color:'+tc+'">'+tn+'</b></div><div class="ft">'+(neg?'&minus;'+(-e.pts)+' FROM ':'+'+e.pts+' TO ')+tn+'</div></div><div class="tm">'+tod(e.t,d.multiDay)+'</div></div>'}
  else if(e.type==4){k='#ffc857';ic='&#9888;';var vc=teamCol(d,e.vteam),vn=esc(teamName(d,e.vteam));
   hd='<b style="color:'+tc+'">'+esc(e.agent)+'</b> compromised <b style="color:'+vc+'">'+esc(e.victim)+'</b>';
   return '<div class="ev" style="--k:'+k+'"><div class="ic">'+ic+'</div><div class="bd"><div class="hd">'+hd+'</div><div class="ft">AGENT COMPROMISED &middot; +'+e.pts+' TO '+tn+' &middot; &minus;'+e.pts+' FROM '+vn+'</div></div><div class="tm">'+tod(e.t,d.multiDay)+'</div></div>'}
@@ -170,7 +172,7 @@ function render(d){
  $('ends').textContent=d.phase==1&&d.endEpoch?endsLabel(d.endEpoch)+(d.clock==1?' (CLOCK ESTIMATED)':''):'';
  d.multiDay=d.events.length>0&&(d.events[d.events.length-1].t-d.events[0].t>43200||new Date(d.events[0].t*1000).toDateString()!=new Date(d.now*1000).toDateString());
  renderTeams(d);
- if(d.eventCount!=lastN){var h='';for(var i=d.events.length-1;i>=0;i--)h+=evHtml(d,d.events[i]);$('feed').innerHTML=h||'<div class="empty">AWAITING FIRST REPORT...</div>';
+ if(d.eventCount!=lastN||d.rev!==lastRev){lastRev=d.rev;var h='';for(var i=d.events.length-1;i>=0;i--)h+=evHtml(d,d.events[i]);$('feed').innerHTML=h||'<div class="empty">AWAITING FIRST REPORT...</div>';
   if(lastN>=0&&d.eventCount>lastN&&d.events.length)toast(d,d.events[d.events.length-1]);lastN=d.eventCount}
  if(d.phase==2)renderOver(d)}
 async function poll(){try{var r=await fetch('/api',{cache:'no-store'});var d=await r.json();$('st').classList.remove('lost');$('st').lastChild.textContent='ONLINE';render(d)}

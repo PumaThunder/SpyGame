@@ -11,6 +11,7 @@
 #include "ui.h"
 #include "clock.h"
 #include <esp_random.h>
+#include <time.h>
 
 LV_FONT_DECLARE(font_title_46);
 LV_FONT_DECLARE(font_title_28);
@@ -44,7 +45,7 @@ LV_FONT_DECLARE(font_body_18);
 enum ScreenId {
   S_NONE, S_WIFI, S_SETTINGS, S_REGISTER, S_NAME, S_TEAMS,
   S_IDLE, S_WELCOME, S_MISSION, S_FAIL, S_MSG, S_GAMEOVER,
-  S_ADMIN, S_SCORES, S_CONFIRM, S_COMPROMISE, S_CHTEAMS, S_DIFF, S_UPDATE, S_UPDMENU
+  S_ADMIN, S_SCORES, S_CONFIRM, S_COMPROMISE, S_CHTEAMS, S_DIFF, S_UPDATE, S_UPDMENU, S_LOG
 };
 
 static ScreenId cur = S_NONE;
@@ -70,6 +71,7 @@ static bool holdFired = false;
 // Message screen "next" action
 static void (*msgNext)() = nullptr;
 static void (*confirmYes)() = nullptr;
+static void (*confirmNo)() = nullptr;  // CANCEL goes here (default: game master console)
 static bool wifiFromAdmin = false;
 
 // Forward declarations
@@ -82,6 +84,8 @@ static void show_idle();
 static void show_welcome();
 static void show_compromised_notice();
 static void show_update_menu();
+static void show_log();
+static void show_adjust();
 static void show_mission(bool isNew);
 static void show_fail();
 static void show_gameover();
@@ -90,7 +94,8 @@ static void show_deadline(int mode);
 static void show_scores();
 static void show_new_game_menu();
 static void show_msg(int kind, const char *tag, const char *title, const char *body, void (*next)());
-static void show_confirm(const char *title, const char *body, const char *yes, void (*yes_cb)());
+static void show_confirm(const char *title, const char *body, const char *yes, void (*yes_cb)(),
+                         void (*no_cb)() = nullptr);
 static void handle_player_scan();
 static void show_compromise();
 static void compromise_scan_done();
@@ -1341,13 +1346,17 @@ static void show_msg(int kind, const char *tag, const char *title, const char *b
   load_screen(s, S_MSG);
 }
 
-static void show_confirm(const char *title, const char *body, const char *yes, void (*yes_cb)()) {
+static void show_confirm(const char *title, const char *body, const char *yes, void (*yes_cb)(), void (*no_cb)()) {
   confirmYes = yes_cb;
+  confirmNo = no_cb;
   lv_obj_t *s = new_screen();
   tag_label(s, "CONFIRM ORDER", C_RED);
   center_label(s, title, &font_title_46, C_TEXT, 130);
   center_label(s, body, &font_body_24, C_DIM, 210);
-  make_btn(s, "CANCEL", false, 22, 400, 213, 62, [](lv_event_t *) { show_admin(); });
+  make_btn(s, "CANCEL", false, 22, 400, 213, 62, [](lv_event_t *) {
+    if (confirmNo) confirmNo();
+    else show_admin();
+  });
   make_btn(s, yes, true, 245, 400, 213, 62, [](lv_event_t *) {
     if (confirmYes) confirmYes();
   });
@@ -1431,6 +1440,126 @@ static void show_scores() {
   make_btn(s, "BACK", false, 22, 404, 436, 60, [](lv_event_t *) { show_admin(); });
   load_screen(s, S_SCORES);
   scrTimer = lv_timer_create(scores_timer_cb, 1000, tl);
+}
+
+// ======================================================= LOG & POINTS =====
+// Game master: take an entry off the mission log (its points are undone), or
+// add / dock points by hand if someone cheated.
+static int removeIdx = -1;
+
+static void log_line(const GameEvent *e, char *l1, size_t n1, char *l2, size_t n2) {
+  const char *ag = (e->agent >= 0 && e->agent < G.registered) ? G.players[e->agent].name : "?";
+  const char *tn = (e->team >= 0 && e->team < G.numTeams) ? team_name(e->team) : "?";
+  char tm[8] = "";
+  time_t at = e->at;
+  struct tm lt;
+  if (at && localtime_r(&at, &lt)) strftime(tm, sizeof(tm), "%H:%M", &lt);
+  switch (e->type) {
+    case EV_COMPLETED:
+      snprintf(l1, n1, "%s completed a mission", ag);
+      snprintf(l2, n2, "%s  +%d %s", tm, e->points, tn);
+      break;
+    case EV_FAILED:
+      snprintf(l1, n1, "%s was spotted", ag);
+      snprintf(l2, n2, "%s  +%d %s", tm, e->points, (e->other >= 0 && e->other < G.numTeams) ? team_name(e->other) : "?");
+      break;
+    case EV_ABORTED:
+      snprintf(l1, n1, "%s gave up a mission", ag);
+      snprintf(l2, n2, "%s  -%d %s", tm, e->points, tn);
+      break;
+    case EV_COMPROMISED: {
+      const char *vn = (e->other >= 0 && e->other < G.registered) ? G.players[e->other].name : "?";
+      snprintf(l1, n1, "%s compromised %s", ag, vn);
+      snprintf(l2, n2, "%s  +%d %s", tm, e->points, tn);
+      break;
+    }
+    default:
+      snprintf(l1, n1, "Game master %s points", e->points < 0 ? "docked" : "awarded");
+      snprintf(l2, n2, "%s  %+d %s", tm, e->points, tn);
+      break;
+  }
+}
+
+static void do_remove() {
+  game_remove_event(removeIdx);
+  show_log();
+}
+
+static void show_log() {
+  lv_obj_t *s = new_screen();
+  tag_label(s, "MISSION LOG");
+  lv_obj_t *list = lv_obj_create(s);
+  lv_obj_remove_style_all(list);
+  lv_obj_set_pos(list, 22, 96);
+  lv_obj_set_size(list, 436, 296);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 6, 0);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  int shown = 0;
+  for (int i = game_event_count() - 1; i >= 0; i--) {  // newest first
+    const GameEvent *e = game_event(i);
+    if (e->type & EV_REMOVED) continue;
+    lv_obj_t *row = lv_obj_create(list);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, 436, 58);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(row, hex(C_BTN_BG), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_70, 0);
+    lv_obj_set_style_border_color(row, hex(C_LINE), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    char l1[64], l2[48];
+    log_line(e, l1, sizeof(l1), l2, sizeof(l2));
+    lv_obj_t *a = make_label(row, l1, &font_body_18, C_TEXT);
+    lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(a, 300);
+    lv_obj_set_pos(a, 10, 7);
+    lv_obj_t *b = make_label(row, l2, &font_mono_16, C_DIM);
+    lv_obj_set_pos(b, 10, 32);
+    lv_obj_t *rb = make_btn(row, "REMOVE", false, 326, 9, 102, 40, [](lv_event_t *ev) {
+      removeIdx = (int)(intptr_t)lv_event_get_user_data(ev);
+      show_confirm("REMOVE IT?", "The entry comes off the log and its points are undone.", "REMOVE", do_remove, show_log);
+    }, (void *)(intptr_t)i, &font_title_17);
+    lv_obj_set_style_border_color(rb, hex(C_RED), 0);
+    lv_obj_set_style_border_width(rb, 2, 0);
+    shown++;
+  }
+  if (!shown) make_label(list, "Nothing in the log yet.", &font_body_18, C_DIM);
+  make_btn(s, "ADJUST POINTS", false, 22, 404, 278, 60, [](lv_event_t *) { show_adjust(); }, nullptr, &font_title_20);
+  make_btn(s, "BACK", false, 310, 404, 148, 60, [](lv_event_t *) { show_admin(); }, nullptr, &font_title_20);
+  load_screen(s, S_LOG);
+}
+
+static void adjust_cb(lv_event_t *e) {
+  int v = (int)(intptr_t)lv_event_get_user_data(e);  // team * 1000 + 500 + points
+  int t = v / 1000, pts = v % 1000 - 500;
+  game_adjust_points(t, pts);
+  show_adjust();
+}
+
+static void show_adjust() {
+  lv_obj_t *s = new_screen();
+  tag_label(s, "ADJUST POINTS");
+  center_label(s, "Each change goes in the log, so it can be undone.", &font_body_18, C_DIM, 88);
+  static const int steps[] = {-100, -50, 50, 100};
+  int rowH = G.numTeams > 5 ? 46 : 52;
+  for (int t = 0; t < G.numTeams; t++) {
+    int y = 124 + t * rowH;
+    lv_obj_t *nl = make_label(s, team_name(t), &font_title_20, team_color(t));
+    lv_obj_set_pos(nl, 22, y + 9);
+    char sc[12];
+    snprintf(sc, sizeof(sc), "%ld", (long)G.teams[t].score);
+    lv_obj_t *sl = make_label(s, sc, &font_mono_16, C_TEXT);
+    lv_obj_set_pos(sl, 150, y + 12);
+    for (int k = 0; k < 4; k++) {
+      char bt[8];
+      snprintf(bt, sizeof(bt), "%+d", steps[k]);
+      lv_obj_t *b = make_btn(s, bt, false, 214 + k * 62, y, 58, rowH - 8, adjust_cb,
+                             (void *)(intptr_t)(t * 1000 + 500 + steps[k]), &font_title_17);
+      lv_obj_set_style_border_color(b, hex(steps[k] < 0 ? C_RED : C_GREEN), 0);
+    }
+  }
+  make_btn(s, "DONE", false, 22, 410, 436, 56, [](lv_event_t *) { show_log(); }, nullptr, &font_title_20);
+  load_screen(s, S_LOG);
 }
 
 // ============================================================ ADMIN =======
@@ -1540,7 +1669,7 @@ static void show_admin() {
     const char *txt;
     lv_event_cb_t cb;
   };
-  Item items[10] = {
+  Item items[11] = {
       {"SCORES", [](lv_event_t *) { show_scores(); }},
       {"END TIME", [](lv_event_t *) { show_deadline(2 /* DL_ADMIN */); }},
       {G.paused ? "RESUME" : "PAUSE", [](lv_event_t *) {
@@ -1566,8 +1695,9 @@ static void show_admin() {
                       admin_reset_scores);
        }},
       {ota_state() == OTA_AVAILABLE ? "UPDATE\nREADY" : "UPDATE", [](lv_event_t *) { show_update_menu(); }},
+      {"LOG &\nPOINTS", [](lv_event_t *) { show_log(); }},
   };
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 11; i++) {
     int col = i % 3, row = i / 3;
     lv_obj_t *b = make_btn(s, items[i].txt, false, 22 + col * 148, 188 + row * 62, 140, 54, items[i].cb, nullptr,
                            &font_title_17);
@@ -1576,7 +1706,7 @@ static void show_admin() {
       lv_obj_set_style_border_width(b, 2, 0);
     }
   }
-  make_btn(s, "BACK", false, 170, 374, 288, 54, [](lv_event_t *) { show_idle(); }, nullptr, &font_title_20);
+  make_btn(s, "BACK", false, 318, 374, 140, 54, [](lv_event_t *) { show_idle(); }, nullptr, &font_title_17);
   load_screen(s, S_ADMIN);
   admin_timer_cb(nullptr);
   scrTimer = lv_timer_create(admin_timer_cb, 1000, nullptr);
@@ -1739,7 +1869,7 @@ static void show_deadline(int mode) {
 // ====================================================== global timer ======
 static bool is_player_screen() {
   return cur == S_WELCOME || cur == S_MISSION || cur == S_FAIL || cur == S_MSG || cur == S_ADMIN ||
-         cur == S_SCORES || cur == S_CONFIRM || cur == S_COMPROMISE || cur == S_CHTEAMS || cur == S_DIFF || cur == S_UPDMENU;
+         cur == S_SCORES || cur == S_CONFIRM || cur == S_COMPROMISE || cur == S_CHTEAMS || cur == S_DIFF || cur == S_UPDMENU || cur == S_LOG;
 }
 
 // ===================================================== SELF-UPDATE ========

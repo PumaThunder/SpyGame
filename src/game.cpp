@@ -447,6 +447,65 @@ static void log_event(uint8_t type, int team, int agent, int other, int mission)
 
 int game_event_count() { return G.eventCount < MAX_EVENTS ? G.eventCount : MAX_EVENTS; }
 
+static uint32_t logRev = 0;
+uint32_t game_log_revision() { return logRev; }
+
+bool game_remove_event(int i) {
+  int n = game_event_count();
+  if (i < 0 || i >= n) return false;
+  GameEvent &e = G.events[(G.eventCount - n + i) % MAX_EVENTS];
+  if (e.type & EV_REMOVED) return false;
+  auto team_ok = [](int t) { return t >= 0 && t < G.numTeams; };
+  switch (e.type) {
+    case EV_COMPLETED:
+      if (team_ok(e.team)) {
+        G.teams[e.team].score -= e.points;
+        if (G.teams[e.team].completed) G.teams[e.team].completed--;
+      }
+      break;
+    case EV_FAILED:
+      if (team_ok(e.other)) G.teams[e.other].score -= e.points;
+      if (team_ok(e.team) && G.teams[e.team].failed) G.teams[e.team].failed--;
+      break;
+    case EV_ABORTED:
+      if (team_ok(e.team)) {
+        G.teams[e.team].score += e.points;
+        if (G.teams[e.team].failed) G.teams[e.team].failed--;
+      }
+      break;
+    case EV_COMPROMISED:
+      if (team_ok(e.team)) G.teams[e.team].score -= e.points;
+      if (e.other >= 0 && e.other < G.registered) {
+        int vt = G.players[e.other].team;
+        if (team_ok(vt)) G.teams[vt].score += e.points;
+        G.players[e.other].compromised = 0;  // they don't need to see the warning now
+      }
+      break;
+    case EV_ADJUSTED:
+      if (team_ok(e.team)) G.teams[e.team].score -= e.points;
+      break;
+  }
+  e.type |= EV_REMOVED;
+  logRev++;
+  game_save();
+  return true;
+}
+
+void game_adjust_points(int team, int points) {
+  if (team < 0 || team >= G.numTeams || !points) return;
+  G.teams[team].score += points;
+  GameEvent &e = G.events[G.eventCount % MAX_EVENTS];
+  e.at = clock_now();
+  e.type = EV_ADJUSTED;
+  e.team = team;
+  e.agent = -1;
+  e.other = -1;
+  e.mission = -1;
+  e.points = points;
+  G.eventCount++;
+  game_save();
+}
+
 const GameEvent *game_event(int i) {
   int n = game_event_count();
   if (i < 0 || i >= n) return nullptr;

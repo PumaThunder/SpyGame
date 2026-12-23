@@ -45,7 +45,9 @@ enum EventType : uint8_t {
   EV_ABORTED = 3,    // agent gave up: their team loses ABANDON_PENALTY_PCT of the points
   EV_COMPROMISED = 4,  // agent scanned another team's card: team = attacker's team,
                        // agent = attacker, other = the compromised agent
+  EV_ADJUSTED = 5,   // game master added or docked points: team, points (+/-)
 };
+#define EV_REMOVED 0x80  // flag on type: the game master removed this entry (points undone)
 
 enum CompromiseResult { CMP_OK = 0, CMP_SELF, CMP_SAME_TEAM, CMP_NOT_BACK };  // NOT_BACK: hasn't signed in since last hit
 
@@ -134,6 +136,9 @@ bool game_confirm(int team, int confirmer);  // awards points to team
 bool game_fail(int team, int spotter, int agent);  // spotter = team index, or -1 for "nobody"
 // Agent `attacker` scanned agent `victim`'s card: moves COMPROMISE_POINTS between their teams.
 CompromiseResult game_compromise(int attacker, int victim);
+bool game_remove_event(int i);         // undo entry i of the log (0 = oldest) and its points
+void game_adjust_points(int team, int points);  // game master bonus / penalty, logged
+uint32_t game_log_revision();          // changes whenever an entry is removed
 
 // Mission log: i = 0 is the oldest kept event. Returns nullptr past the end.
 int game_event_count();  // number currently kept (<= MAX_EVENTS)

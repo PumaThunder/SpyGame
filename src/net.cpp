@@ -64,11 +64,14 @@ static void handle_api() {
     j += jstr(G.players[i].name);
     first = false;
   }
-  j += "],\"events\":[";
+  j += "],\"rev\":" + String(game_log_revision()) + ",\"events\":[";
   int n = game_event_count();
+  bool firstEv = true;
   for (int i = 0; i < n; i++) {
     const GameEvent *e = game_event(i);
-    if (i) j += ",";
+    if (e->type & EV_REMOVED) continue;  // removed by the game master
+    if (!firstEv) j += ",";
+    firstEv = false;
     j += "{\"t\":" + String(e->at) + ",\"type\":" + String(e->type) + ",\"team\":" + String(e->team) +
          ",\"agent\":" + jstr(agent_name(e->agent)) + ",\"pts\":" + String(e->points);
     if (e->type == EV_COMPLETED) j += ",\"other\":" + jstr(agent_name(e->other));
