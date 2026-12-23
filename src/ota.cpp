@@ -53,7 +53,12 @@ static void fail(const char *why) {
   state = OTA_FAILED;
 }
 
-static void ota_task(void *) {
+static String binUrl;  // firmware.bin of a newer release found by a check
+
+// mode 0: power-on (check, install unless a game is running)
+// mode 1: check only (game master console)   mode 2: install what mode 1 found
+static void ota_task(void *arg) {
+  int mode = (int)(intptr_t)arg;
   NetworkClientSecure *client = new NetworkClientSecure;
   client->setCACertBundle(CA_BUNDLE, CA_BUNDLE_LEN);
   HTTPClient http;
@@ -65,6 +70,11 @@ static void ota_task(void *) {
   // of github.com instead of GitHub's file server.
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
 
+  String bin;
+  int code = 0;
+  if (mode == 2) {
+    bin = binUrl;
+  } else {
   // 1. What's the latest release?
   String url = String("https://api.github.com/repos/") + UPDATE_REPO + "/releases/latest";
   if (!http.begin(*client, url)) {
@@ -72,8 +82,7 @@ static void ota_task(void *) {
     goto done;
   }
   http.addHeader("Accept", "application/vnd.github+json");
-  {
-    int code = http.GET();
+    code = http.GET();
     Serial.printf("[ota] release check -> %d (free internal %u)\n", code,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     if (code < 0) {
@@ -101,7 +110,6 @@ static void ota_task(void *) {
     String body = http.getString();
     http.end();
     String tag = json_str(body, "tag_name");
-    String bin;
     for (int p = body.indexOf("\"browser_download_url\""); p >= 0; p = body.indexOf("\"browser_download_url\"", p + 1)) {
       String u = json_str(body, "browser_download_url", p);
       if (u.endsWith("/firmware.bin")) {
@@ -120,12 +128,14 @@ static void ota_task(void *) {
       fail("Release has no firmware.bin");
       goto done;
     }
-    if (G.phase == PHASE_RUNNING) {  // checked again in case a game started meanwhile
-      snprintf(msg, sizeof(msg), "%s available (game running)", tag.c_str());
-      state = OTA_UP_TO_DATE;
+    if (mode == 1 || G.phase == PHASE_RUNNING) {  // wait for the game master to say go
+      binUrl = bin;
+      snprintf(msg, sizeof(msg), "%s is ready to install", tag.c_str());
+      state = OTA_AVAILABLE;
       goto done;
     }
-
+  }
+  {
     // 2. Download it straight into the spare app slot
     state = OTA_DOWNLOADING;
     progress = 0;
@@ -241,12 +251,31 @@ void ota_loop() {
   if (!connectedAt) connectedAt = millis();
   if (millis() - connectedAt < 3000) return;  // let the connection settle
   started = true;
-  if (G.phase == PHASE_RUNNING) {  // never interrupt a game
-    snprintf(msg, sizeof(msg), "Not checked (game running)");
-    state = OTA_OFF;
-    return;
-  }
   state = OTA_CHECKING;
   snprintf(msg, sizeof(msg), "Checking...");
-  xTaskCreatePinnedToCore(ota_task, "ota", 16384, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(ota_task, "ota", 16384, (void *)0, 1, nullptr, 0);
+}
+
+static bool busy() { return state == OTA_CHECKING || state == OTA_DOWNLOADING || state == OTA_RESTARTING; }
+
+bool ota_check_now() {
+  if (busy() || !UPDATE_REPO[0]) return false;
+  if (WiFi.status() != WL_CONNECTED) {
+    snprintf(msg, sizeof(msg), "No WiFi - connect first");
+    state = OTA_FAILED;
+    return false;
+  }
+  started = true;  // the power-on check isn't needed now
+  state = OTA_CHECKING;
+  snprintf(msg, sizeof(msg), "Checking GitHub...");
+  xTaskCreatePinnedToCore(ota_task, "ota", 16384, (void *)1, 1, nullptr, 0);
+  return true;
+}
+
+bool ota_install_now() {
+  if (state != OTA_AVAILABLE || !binUrl.length()) return false;
+  state = OTA_DOWNLOADING;
+  progress = 0;
+  xTaskCreatePinnedToCore(ota_task, "ota", 16384, (void *)2, 1, nullptr, 0);
+  return true;
 }

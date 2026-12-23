@@ -44,7 +44,7 @@ LV_FONT_DECLARE(font_body_18);
 enum ScreenId {
   S_NONE, S_WIFI, S_SETTINGS, S_REGISTER, S_NAME, S_TEAMS,
   S_IDLE, S_WELCOME, S_MISSION, S_FAIL, S_MSG, S_GAMEOVER,
-  S_ADMIN, S_SCORES, S_CONFIRM, S_COMPROMISE, S_CHTEAMS, S_DIFF, S_UPDATE
+  S_ADMIN, S_SCORES, S_CONFIRM, S_COMPROMISE, S_CHTEAMS, S_DIFF, S_UPDATE, S_UPDMENU
 };
 
 static ScreenId cur = S_NONE;
@@ -81,6 +81,7 @@ static void show_teams();
 static void show_idle();
 static void show_welcome();
 static void show_compromised_notice();
+static void show_update_menu();
 static void show_mission(bool isNew);
 static void show_fail();
 static void show_gameover();
@@ -1539,7 +1540,7 @@ static void show_admin() {
     const char *txt;
     lv_event_cb_t cb;
   };
-  Item items[9] = {
+  Item items[10] = {
       {"SCORES", [](lv_event_t *) { show_scores(); }},
       {"END TIME", [](lv_event_t *) { show_deadline(2 /* DL_ADMIN */); }},
       {G.paused ? "RESUME" : "PAUSE", [](lv_event_t *) {
@@ -1564,12 +1565,18 @@ static void show_admin() {
          show_confirm("RESET SCORES?", "Every team goes back to 0 and the mission log is cleared.", "RESET",
                       admin_reset_scores);
        }},
+      {ota_state() == OTA_AVAILABLE ? "UPDATE\nREADY" : "UPDATE", [](lv_event_t *) { show_update_menu(); }},
   };
-  for (int i = 0; i < 9; i++) {
+  for (int i = 0; i < 10; i++) {
     int col = i % 3, row = i / 3;
-    make_btn(s, items[i].txt, false, 22 + col * 148, 190 + row * 68, 140, 60, items[i].cb, nullptr, &font_title_17);
+    lv_obj_t *b = make_btn(s, items[i].txt, false, 22 + col * 148, 188 + row * 62, 140, 54, items[i].cb, nullptr,
+                           &font_title_17);
+    if (i == 9 && ota_state() == OTA_AVAILABLE) {
+      lv_obj_set_style_border_color(b, hex(C_GREEN), 0);
+      lv_obj_set_style_border_width(b, 2, 0);
+    }
   }
-  make_btn(s, "BACK", false, 22, 404, 436, 60, [](lv_event_t *) { show_idle(); }, nullptr, &font_title_20);
+  make_btn(s, "BACK", false, 170, 374, 288, 54, [](lv_event_t *) { show_idle(); }, nullptr, &font_title_20);
   load_screen(s, S_ADMIN);
   admin_timer_cb(nullptr);
   scrTimer = lv_timer_create(admin_timer_cb, 1000, nullptr);
@@ -1732,10 +1739,69 @@ static void show_deadline(int mode) {
 // ====================================================== global timer ======
 static bool is_player_screen() {
   return cur == S_WELCOME || cur == S_MISSION || cur == S_FAIL || cur == S_MSG || cur == S_ADMIN ||
-         cur == S_SCORES || cur == S_CONFIRM || cur == S_COMPROMISE || cur == S_CHTEAMS || cur == S_DIFF;
+         cur == S_SCORES || cur == S_CONFIRM || cur == S_COMPROMISE || cur == S_CHTEAMS || cur == S_DIFF || cur == S_UPDMENU;
 }
 
 // ===================================================== SELF-UPDATE ========
+// Game master console > UPDATE: check GitHub and install, even mid-game. The
+// game is saved first and carries on after the restart.
+static lv_obj_t *umStatus, *umBtn;
+static void install_confirmed() {
+  game_flush(true);  // make sure the latest scores are on flash before restarting
+  if (!ota_install_now()) show_update_menu();
+}
+
+static void update_menu_timer_cb(lv_timer_t *) {
+  update_header();
+  OtaState st = ota_state();
+  char b[140];
+  if (st == OTA_UP_TO_DATE && strcmp(ota_message(), "Up to date") == 0)
+    snprintf(b, sizeof(b), "Up to date: v%s is the newest version.", FIRMWARE_VERSION);
+  else
+    snprintf(b, sizeof(b), "%s", ota_message());
+  lv_label_set_text(umStatus, b);
+  lv_obj_t *l = lv_obj_get_child(umBtn, 0);
+  if (st == OTA_AVAILABLE) {
+    lv_label_set_text_fmt(l, "INSTALL %s", ota_new_version());
+    lv_obj_set_style_border_color(umBtn, hex(C_GREEN), 0);
+    lv_obj_set_style_border_width(umBtn, 2, 0);
+  } else {
+    lv_label_set_text(l, st == OTA_CHECKING ? "CHECKING..." : "CHECK FOR UPDATE");
+    lv_obj_set_style_border_color(umBtn, hex(C_BTN_BORDER), 0);
+    lv_obj_set_style_border_width(umBtn, 1, 0);
+  }
+}
+
+static void show_update_menu() {
+  lv_obj_t *s = new_screen();
+  tag_label(s, "SOFTWARE UPDATE");
+  char v[32];
+  snprintf(v, sizeof(v), "RUNNING v%s", FIRMWARE_VERSION);
+  center_label(s, v, &font_title_28, C_TEXT, 104);
+  umStatus = center_label(s, "", &font_body_18, C_DIM, 150, 420);
+  center_label(s,
+               G.phase == PHASE_RUNNING
+                   ? "Installing restarts Mission Control for about a minute. The game carries on where it left off: agents, teams, scores and the clock are kept."
+                   : "Installing restarts Mission Control for about a minute. Your WiFi, cards and agents are kept.",
+               &font_body_18, C_DIM, 214, 420);
+  umBtn = make_btn(s, "CHECK FOR UPDATE", false, 22, 306, 436, 62, [](lv_event_t *) {
+    if (ota_state() == OTA_AVAILABLE) {
+      char t[64];
+      snprintf(t, sizeof(t), "INSTALL %s?", ota_new_version());
+      static char title[64];
+      strcpy(title, t);
+      show_confirm(title, "Mission Control restarts and the game carries on where it left off.", "INSTALL",
+                   install_confirmed);
+    } else if (ota_state() != OTA_CHECKING) {
+      ota_check_now();
+    }
+  }, nullptr, &font_title_20);
+  make_btn(s, "BACK", false, 22, 404, 436, 60, [](lv_event_t *) { show_admin(); }, nullptr, &font_title_20);
+  load_screen(s, S_UPDMENU);
+  update_menu_timer_cb(nullptr);
+  scrTimer = lv_timer_create(update_menu_timer_cb, 500, nullptr);
+}
+
 static lv_obj_t *updTitle, *updMsg;
 static void update_timer_cb(lv_timer_t *tm) {
   lv_obj_t *bar = (lv_obj_t *)lv_timer_get_user_data(tm);
