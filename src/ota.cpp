@@ -3,6 +3,7 @@
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <Update.h>
+#include <esp_heap_caps.h>
 #include <WiFi.h>
 #include "config.h"
 #include "game.h"
@@ -14,7 +15,7 @@ extern const size_t CA_BUNDLE_LEN;
 static volatile OtaState state = OTA_IDLE;
 static volatile int progress = 0;
 static char newVer[24] = "";
-static char msg[64] = "Not checked yet";
+static char msg[120] = "Not checked yet";
 static bool started = false;
 static uint32_t connectedAt = 0;
 
@@ -73,6 +74,17 @@ static void ota_task(void *) {
   http.addHeader("Accept", "application/vnd.github+json");
   {
     int code = http.GET();
+    Serial.printf("[ota] release check -> %d (free internal %u)\n", code,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    if (code < 0) {
+      char e[64] = "";
+      client->lastError(e, sizeof(e));
+      http.end();
+      char b[120];
+      snprintf(b, sizeof(b), "Couldn't reach GitHub (%d: %.60s)", code, e[0] ? e : "no detail");
+      fail(b);
+      goto done;
+    }
     if (code == 404) {
       http.end();
       snprintf(msg, sizeof(msg), "No releases on GitHub yet");
@@ -119,27 +131,51 @@ static void ota_task(void *) {
     progress = 0;
     String at = bin;
     int total = 0;
-    for (int hop = 0; hop < 5; hop++) {  // github.com -> GitHub's file server
-      client->stop();
+    char tlsErr[64] = "";
+    for (int hop = 0, tries = 0; hop < 5;) {  // github.com -> GitHub's file server
+      // A fresh secure client every time: once a NetworkClientSecure has been
+      // stopped (http.end() does that) it forgets the certificate bundle, and
+      // the next connection fails with -1.
+      delete client;
+      client = new NetworkClientSecure;
+      client->setCACertBundle(CA_BUNDLE, CA_BUNDLE_LEN);
       if (!http.begin(*client, at)) {
         fail("Couldn't start the download");
         goto done;
       }
       code = http.GET();
-      Serial.printf("[ota] GET %.60s... -> %d\n", at.c_str(), code);
+      Serial.printf("[ota] GET %.50s... -> %d (free internal %u, PSRAM %u)\n", at.c_str(), code,
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+      if (code < 0) {
+        client->lastError(tlsErr, sizeof(tlsErr));
+        Serial.printf("[ota]   connection error: %s\n", tlsErr);
+        http.end();
+        if (++tries < 3) {
+          delay(2000);
+          continue;  // try the same address again
+        }
+        break;
+      }
       if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
         at = http.getLocation();
         http.end();
+        hop++;
+        tries = 0;
         if (!at.length()) break;
         continue;
       }
       break;
     }
-    total = http.getSize();
+    total = code == 200 ? http.getSize() : 0;
     if (code != 200 || total <= 0) {
       http.end();
-      char b[48];
-      snprintf(b, sizeof(b), "Download failed (%d, size %d)", code, total);
+      char b[120];
+      const char *host = at.indexOf("github.com/") > 0 ? "GitHub" : "file server";
+      if (code < 0)
+        snprintf(b, sizeof(b), "Couldn't connect to the %s (%d: %.50s)", host, code, tlsErr[0] ? tlsErr : "no detail");
+      else
+        snprintf(b, sizeof(b), "Download failed (%d, size %d)", code, total);
       fail(b);
       goto done;
     }
