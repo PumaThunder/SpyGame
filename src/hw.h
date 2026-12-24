@@ -19,6 +19,7 @@ void net_init();                     // loads saved credentials, auto-connects
 void net_loop();                     // call from loop()
 bool net_connected();
 String net_ip();
+int net_rssi();                      // WiFi signal in dBm (0 when offline)
 bool net_has_saved();
 String net_saved_ssid();
 String net_saved_pass();

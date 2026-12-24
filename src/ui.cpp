@@ -45,7 +45,7 @@ LV_FONT_DECLARE(font_body_18);
 enum ScreenId {
   S_NONE, S_WIFI, S_SETTINGS, S_REGISTER, S_NAME, S_TEAMS,
   S_IDLE, S_WELCOME, S_MISSION, S_FAIL, S_MSG, S_GAMEOVER,
-  S_ADMIN, S_SCORES, S_CONFIRM, S_COMPROMISE, S_CHTEAMS, S_DIFF, S_UPDATE, S_UPDMENU, S_LOG
+  S_ADMIN, S_SCORES, S_CONFIRM, S_COMPROMISE, S_CHTEAMS, S_DIFF, S_UPDATE, S_UPDMENU, S_LOG, S_STATUS
 };
 
 static ScreenId cur = S_NONE;
@@ -85,6 +85,7 @@ static void show_welcome();
 static void show_compromised_notice();
 static void show_update_menu();
 static void show_log();
+static void show_status();
 static void show_adjust();
 static void show_mission(bool isNew);
 static void show_fail();
@@ -1650,20 +1651,80 @@ static void admin_reset_scores() {
 
 static void admin_timer_cb(lv_timer_t *) {
   update_header();
-  char buf[260];
-  char t[40], end[32], web[64], nf[40];
+  char buf[120], t[40], end[32];
   format_time(t, sizeof(t));
   if (G.phase == PHASE_OVER) snprintf(t, sizeof(t), "GAME OVER");
   clock_fmt_full(G.endEpoch, end, sizeof(end));
-  static const char *src[] = {"not set", "estimated (no internet)", "set by hand", "internet time"};
-  if (net_connected()) snprintf(web, sizeof(web), "http://%s.local  (%s)", HOSTNAME, net_ip().c_str());
-  else snprintf(web, sizeof(web), "WiFi offline - no web scoreboard");
-  if (ota_state() == OTA_FAILED) snprintf(web, sizeof(web), "Update: %.50s", ota_message());
-  if (nfc_ok()) snprintf(nf, sizeof(nf), "OK (%s)", nfc_pins());
-  else snprintf(nf, sizeof(nf), "NOT FOUND");
-  snprintf(buf, sizeof(buf), "%s  \xC2\xB7  v%s\nEnds %s\nClock: %s  \xC2\xB7  NFC: %s\n%s", t, FIRMWARE_VERSION, end,
-           src[clock_source()], nf, web);
+  // Kept to two short lines so it never runs into the buttons; STATUS has the rest.
+  snprintf(buf, sizeof(buf), "%s  \xC2\xB7  Ends %s\n%s", t, end,
+           net_connected() ? ("http://" + net_ip()).c_str() : "WiFi offline");
   lv_label_set_text(adminInfo, buf);
+}
+
+// ---- STATUS: everything about the device on one screen ----
+static lv_obj_t *statusVals[12];
+
+static void status_timer_cb(lv_timer_t *) {
+  update_header();
+  char v[12][72];
+  static const char *src[] = {"Not set", "Estimated (no internet)", "Set by hand", "Internet time"};
+  static const char *phases[] = {"Setup", "Running", "Game over"};
+  snprintf(v[0], 72, "v%s", FIRMWARE_VERSION);
+  const char *ph = G.phase < 3 ? phases[G.phase] : "?";
+  if (G.phase == PHASE_RUNNING && G.paused) ph = "Paused";
+  char left[24] = "";
+  if (G.phase == PHASE_RUNNING) clock_fmt_countdown(game_time_left_s(), left, sizeof(left));
+  snprintf(v[1], 72, "%s%s%s", ph, left[0] ? "  \xC2\xB7  " : "", left);
+  if (G.endEpoch) clock_fmt_full(G.endEpoch, v[2], 72); else snprintf(v[2], 72, "Not set");
+  snprintf(v[3], 72, "%d agents  \xC2\xB7  %d teams", G.numPlayers, G.numTeams);
+  char now[32] = "Unknown";
+  if (clock_valid()) clock_fmt_full(clock_now(), now, sizeof(now));
+  snprintf(v[4], 72, "%s  (%s)", now, src[clock_source()]);
+  if (net_connected()) {
+    snprintf(v[5], 72, "Connected to %.32s", net_saved_ssid().c_str());
+    snprintf(v[6], 72, "%s", net_ip().c_str());
+    int r = net_rssi();
+    snprintf(v[7], 72, "%d dBm  (%s)", r, r > -60 ? "strong" : r > -72 ? "good" : r > -82 ? "weak" : "very weak");
+    snprintf(v[8], 72, "http://%s.local", HOSTNAME);
+  } else {
+    snprintf(v[5], 72, net_has_saved() ? "Offline (%.32s)" : "Not set up", net_saved_ssid().c_str());
+    snprintf(v[6], 72, "-");
+    snprintf(v[7], 72, "-");
+    snprintf(v[8], 72, "Needs WiFi");
+  }
+  snprintf(v[9], 72, nfc_ok() ? "OK (%s)" : "NOT FOUND", nfc_pins());
+  switch (ota_state()) {
+    case OTA_AVAILABLE: snprintf(v[10], 72, "v%s ready to install", ota_new_version()); break;
+    case OTA_UP_TO_DATE: snprintf(v[10], 72, "Up to date"); break;
+    case OTA_CHECKING: snprintf(v[10], 72, "Checking..."); break;
+    case OTA_FAILED: snprintf(v[10], 72, "%.60s", ota_message()); break;
+    case OTA_OFF: snprintf(v[10], 72, "Off"); break;
+    default: snprintf(v[10], 72, "Not checked yet"); break;
+  }
+  uint32_t up = millis() / 1000;
+  snprintf(v[11], 72, "%luh %02lum  \xC2\xB7  %u KB free", (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60),
+           (unsigned)(ESP.getFreeHeap() / 1024));
+  for (int i = 0; i < 12; i++) lv_label_set_text(statusVals[i], v[i]);
+}
+
+static void show_status() {
+  lv_obj_t *s = new_screen();
+  tag_label(s, "DEVICE STATUS");
+  static const char *keys[12] = {"FIRMWARE", "GAME", "ENDS", "PLAYERS", "CLOCK", "WIFI",
+                                 "IP ADDRESS", "SIGNAL", "SCOREBOARD", "NFC READER", "UPDATES", "UPTIME"};
+  for (int i = 0; i < 12; i++) {
+    int y = 92 + i * 26;
+    lv_obj_t *k = make_label(s, keys[i], &font_mono_16, C_CYAN);
+    lv_obj_set_pos(k, 22, y + 2);
+    statusVals[i] = make_label(s, "", &font_body_18, i == 6 ? C_TEXT : C_DIM);
+    lv_obj_set_pos(statusVals[i], 150, y);
+    lv_obj_set_width(statusVals[i], 308);
+    lv_label_set_long_mode(statusVals[i], LV_LABEL_LONG_DOT);
+  }
+  make_btn(s, "BACK", false, 22, 410, 436, 50, [](lv_event_t *) { show_admin(); }, nullptr, &font_title_17);
+  load_screen(s, S_STATUS);
+  status_timer_cb(nullptr);
+  scrTimer = lv_timer_create(status_timer_cb, 1000, nullptr);
 }
 
 static void show_admin() {
@@ -1674,7 +1735,8 @@ static void show_admin() {
     const char *txt;
     lv_event_cb_t cb;
   };
-  Item items[11] = {
+  Item items[12] = {
+      {"STATUS", [](lv_event_t *) { show_status(); }},
       {"SCORES", [](lv_event_t *) { show_scores(); }},
       {"END TIME", [](lv_event_t *) { show_deadline(2 /* DL_ADMIN */); }},
       {G.paused ? "RESUME" : "PAUSE", [](lv_event_t *) {
@@ -1702,16 +1764,16 @@ static void show_admin() {
       {ota_state() == OTA_AVAILABLE ? "UPDATE\nREADY" : "UPDATE", [](lv_event_t *) { show_update_menu(); }},
       {"LOG &\nPOINTS", [](lv_event_t *) { show_log(); }},
   };
-  for (int i = 0; i < 11; i++) {
+  for (int i = 0; i < 12; i++) {
     int col = i % 3, row = i / 3;
-    lv_obj_t *b = make_btn(s, items[i].txt, false, 22 + col * 148, 188 + row * 62, 140, 54, items[i].cb, nullptr,
+    lv_obj_t *b = make_btn(s, items[i].txt, false, 22 + col * 148, 150 + row * 60, 140, 52, items[i].cb, nullptr,
                            &font_title_17);
-    if (i == 9 && ota_state() == OTA_AVAILABLE) {
+    if (i == 10 && ota_state() == OTA_AVAILABLE) {
       lv_obj_set_style_border_color(b, hex(C_GREEN), 0);
       lv_obj_set_style_border_width(b, 2, 0);
     }
   }
-  make_btn(s, "BACK", false, 318, 374, 140, 54, [](lv_event_t *) { show_idle(); }, nullptr, &font_title_17);
+  make_btn(s, "BACK", false, 22, 400, 436, 52, [](lv_event_t *) { show_idle(); }, nullptr, &font_title_17);
   load_screen(s, S_ADMIN);
   admin_timer_cb(nullptr);
   scrTimer = lv_timer_create(admin_timer_cb, 1000, nullptr);
@@ -1884,7 +1946,7 @@ static void show_deadline(int mode) {
 // ====================================================== global timer ======
 static bool is_player_screen() {
   return cur == S_WELCOME || cur == S_MISSION || cur == S_FAIL || cur == S_MSG || cur == S_ADMIN ||
-         cur == S_SCORES || cur == S_CONFIRM || cur == S_COMPROMISE || cur == S_CHTEAMS || cur == S_DIFF || cur == S_UPDMENU || cur == S_LOG;
+         cur == S_SCORES || cur == S_CONFIRM || cur == S_COMPROMISE || cur == S_CHTEAMS || cur == S_DIFF || cur == S_UPDMENU || cur == S_LOG || cur == S_STATUS;
 }
 
 // ===================================================== SELF-UPDATE ========

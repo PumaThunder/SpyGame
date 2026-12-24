@@ -300,6 +300,7 @@ void net_loop() {
 
 bool net_connected() { return WiFi.status() == WL_CONNECTED; }
 String net_ip() { return WiFi.localIP().toString(); }
+int net_rssi() { return WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0; }
 bool net_has_saved() { return savedSsid.length() > 0; }
 String net_saved_ssid() { return savedSsid; }
 String net_saved_pass() { return savedPass; }

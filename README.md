@@ -96,6 +96,8 @@ When the deadline is reached, the screen shows **MISSION OVER**, the winning tea
 
 **Resume a finished game:** the Mission Over screen has **RESUME GAME** next to NEW GAME. Pick a new end time (it starts an hour from now if the time ran out, or keeps the old end time if someone pressed END GAME) and the same game carries on, with teams, scores and the log kept.
 
+**Device status:** in the game master console, **STATUS** shows everything about the device on one screen: firmware version, game state and end time, clock, WiFi network, IP address, signal strength, scoreboard address, NFC reader, update status and uptime.
+
 ## Automatic updates from GitHub
 
 The code lives at https://github.com/PumaThunder/SpyGame. Each time Mission Control powers on and joins WiFi, it asks GitHub for the latest release. If that release is newer than the version it's running and has a `firmware.bin` attached, it shows **UPDATING** with a progress bar, installs it and restarts. With no WiFi, no internet, no newer release or any error, it just carries on. It never updates by itself while a game is running. To update mid-game, open the game master console and press **UPDATE** (it shows **UPDATE READY** in green when a newer version is waiting): **CHECK FOR UPDATE**, then **INSTALL**. Mission Control restarts for about a minute and the game carries on where it left off, with agents, teams, scores and the clock kept. WiFi settings and your saved cards are kept; a saved game may be cleared if the new version changes how games are stored.
